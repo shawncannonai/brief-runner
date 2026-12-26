@@ -5,4 +5,4 @@ from .runner import RunResult, Attempt, run_brief, brief_hash, check_report
 
 __all__ = ["Config", "Engine", "load_config", "from_dict", "Ledger", "RunResult", "Attempt", "run_brief",
            "brief_hash", "check_report"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

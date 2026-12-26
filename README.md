@@ -92,7 +92,8 @@ run 20261126-041715-559fe5  ok  brief=examples/fix-flaky-test.md  hash=7155cb482
 
 The hung agent had started a child process; it was killed with the agent (the test suite asserts this).
 
-Exit codes: `0` ok, `1` failed (all attempts), `3` refused (already running), `4` refused (recently done).
+Exit codes: `0` ok, `1` failed (all attempts), `3` refused (already running), `4` refused (recently done),
+`5` held (load stayed above `max_load`), `6` held (every engine lane closed after a quota hit).
 
 ## Config
 
@@ -108,6 +109,10 @@ max_engines = 3              # attempts per run
 done_window = 3600           # refuse a brief that succeeded this recently (0 = off)
 required_lines = ["RESULT:", "FILES:"]
 quota_patterns = ["(?i)rate[ _-]?limit", "(?i)usage limit", "(?i)quota", "\\b429\\b"]
+max_load = "auto"            # wait before an attempt while 1-min load > this ("auto" = 1.5 x CPUs; omit = off)
+load_wait = 600              # ...for at most this long, then the run ends held_load (exit 5)
+load_poll = 15
+lane_cooldown = 1800         # a quota hit closes that engine's lane this long (0 = never)
 
 [[engines]]
 name = "claude"
@@ -141,7 +146,20 @@ timeout = 2400               # per-engine override
    matched a pattern) > `error` (non-zero exit or failed to launch) > `no_report` / `bad_report`.
 7. **Reroute**: anything but `ok` moves to the next engine, up to `max_engines`. Each attempt gets its own report path,
    so a half-written report from a failed attempt can never count for the next one.
-8. **Ledger**: `state/ledger.jsonl` gets `start`, `attempt`, `run`, `refused` and `reclaimed` rows.
+8. **Ledger**: `state/ledger.jsonl` gets `start`, `attempt`, `run`, `refused`, `reclaimed`, `held` and
+   `lane_closed` rows.
+
+### Load and lane gates
+
+Agent CLIs are heaviest in their first minute. Five launched at once on a busy machine turn a load spike into
+timeouts. With `max_load` set, each attempt first waits (up to `load_wait` seconds) until the 1-minute load average
+is at or under the limit. If it never drops, the run ends `held_load` (exit 5): a signal to queue it, not a failure,
+and no attempt was spent.
+
+A quota result closes that engine's **lane** for `lane_cooldown` seconds (`state/lanes/<engine>.json`). Every
+later run skips the closed engine and starts on the next one, instead of each run paying an attempt to rediscover
+the same wall. When every engine in the chain is closed the run ends `held_lanes` (exit 6). Lanes reopen on their
+own; `brief-runner lanes` lists them and `brief-runner lanes --open claude` reopens one by hand.
 
 ## Python API
 

@@ -6,12 +6,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import locks
+from . import gates, locks
 from .config import load_config
 from .ledger import Ledger
-from .runner import OK, REFUSED_DONE, REFUSED_RUNNING, run_brief
+from .runner import HELD_LANES, HELD_LOAD, OK, REFUSED_DONE, REFUSED_RUNNING, run_brief
 
-EXIT = {OK: 0, REFUSED_RUNNING: 3, REFUSED_DONE: 4}
+EXIT = {OK: 0, REFUSED_RUNNING: 3, REFUSED_DONE: 4, HELD_LOAD: 5, HELD_LANES: 6}
 
 
 def _ago(ts: float) -> str:
@@ -24,7 +24,7 @@ def cmd_run(a, cfg) -> int:
         cfg.timeout = a.timeout
     say = (lambda m: print(f"brief-runner: {m}", file=sys.stderr)) if not a.quiet else None
     r = run_brief(a.brief, cfg, job=a.job, force=a.force, start_engine=a.engine, echo=say)
-    if r.status in (REFUSED_RUNNING, REFUSED_DONE):
+    if r.status in (REFUSED_RUNNING, REFUSED_DONE, HELD_LOAD, HELD_LANES):
         print(f"{r.status}: {r.detail}")
     else:
         print(f"{r.status} run={r.run_id} attempts={len(r.attempts)}"
@@ -71,6 +71,21 @@ def cmd_list(a, cfg) -> int:
     return 0
 
 
+def cmd_lanes(a, cfg) -> int:
+    state = Path(cfg.state_dir)
+    if a.open:
+        for name in a.open:
+            print(f"{name}: {'reopened' if gates.open_lane(state, name) else 'was not closed'}")
+        return 0
+    rows = gates.lanes(state)
+    if not rows:
+        print("no lane has been closed")
+    for d in rows:
+        left = max(0, int(d.get('closed_until', 0) - time.time()))
+        print(f"{d.get('engine'):<12} {'open' if d['open'] else f'closed {left}s more'}  {d.get('why', '')[:80]}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="brief-runner", description="One fresh agent per brief, no duplicate work.")
     p.add_argument("--config", help="TOML/JSON config (default: $BRIEF_RUNNER_CONFIG, ./brief-runner.toml|.json)")
@@ -86,9 +101,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("run_id", nargs="?")
     li = sub.add_parser("list", help="recent runs and refusals")
     li.add_argument("-n", type=int, default=20)
+    ln = sub.add_parser("lanes", help="engine lanes closed by a quota hit; --open NAME to reopen")
+    ln.add_argument("--open", nargs="+", metavar="ENGINE")
     a = p.parse_args(argv)
     cfg = load_config(a.config)
-    return {"run": cmd_run, "status": cmd_status, "list": cmd_list}[a.cmd](a, cfg)
+    return {"run": cmd_run, "status": cmd_status, "list": cmd_list, "lanes": cmd_lanes}[a.cmd](a, cfg)
 
 
 if __name__ == "__main__":

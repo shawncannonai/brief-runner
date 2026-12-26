@@ -43,6 +43,10 @@ class Config:
     required_lines: list[str] = field(default_factory=lambda: ["RESULT:"])
     quota_patterns: list[str] = field(default_factory=lambda: list(DEFAULT_QUOTA_PATTERNS))
     cwd: str | None = None         # working directory for the agent (default: the caller's)
+    max_load: float | str | None = None  # 1-min load ceiling before an attempt; "auto" = 1.5 x CPUs; None = off
+    load_wait: float = 600.0       # how long an attempt may wait for load to drop before the run is held
+    load_poll: float = 15.0        # seconds between load readings while waiting
+    lane_cooldown: float = 1800.0  # a quota result closes that engine's lane this long (0 = never close)
 
     def engine(self, name: str) -> Engine:
         for e in self.engines:
@@ -88,7 +92,8 @@ def from_dict(d: dict, base: Path | None = None) -> Config:
         state_dir = Path(os.environ["XDG_STATE_HOME"]) / "brief-runner"
     else:
         state_dir = Path("state")
-    known = {"timeout", "kill_grace", "max_engines", "done_window", "required_lines", "quota_patterns", "cwd"}
+    known = {"timeout", "kill_grace", "max_engines", "done_window", "required_lines", "quota_patterns", "cwd",
+             "max_load", "load_wait", "load_poll", "lane_cooldown"}
     kw = {k: d[k] for k in known if k in d}
     return Config(engines=engines, state_dir=state_dir, **kw)
 

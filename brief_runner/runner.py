@@ -12,12 +12,13 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import locks
+from . import gates, locks
 from .config import Config, Engine
 from .ledger import Ledger
 
 OK, NO_REPORT, BAD_REPORT, TIMEOUT, QUOTA, ERROR = "ok", "no_report", "bad_report", "timeout", "quota", "error"
 REFUSED_RUNNING, REFUSED_DONE = "refused_running", "refused_done"
+HELD_LOAD, HELD_LANES = "held_load", "held_lanes"
 
 CONTRACT = """
 
@@ -190,8 +191,21 @@ def run_brief(brief: str | Path, cfg: Config, job: str | None = None, force: boo
     if start_engine:
         idx = [e.name for e in engines].index(cfg.engine(start_engine).name)
         engines = engines[idx:]
-    engines = engines[: max(1, cfg.max_engines)]
+    open_engines, skipped = [], []
+    for e in engines:
+        until = gates.lane_closed_until(state, e.name)
+        (skipped if until else open_engines).append((e, until))
+    if not open_engines:
+        why = "every engine lane is closed after a quota hit: " + ", ".join(
+            f"{e.name} until {time.strftime('%H:%M:%S', time.localtime(u))}" for e, u in skipped)
+        ledger.write("held", **base, status=HELD_LANES, detail=why)
+        return RunResult(run_id, HELD_LANES, str(path), h, job, detail=why)
+    for e, u in skipped:
+        say(f"skip {e.name}: lane closed until {time.strftime('%H:%M:%S', time.localtime(u))}")
+    engines = [e for e, _ in open_engines][: max(1, cfg.max_engines)]
+    limit = gates.load_limit(cfg.max_load)
     worst = sum((e.timeout or cfg.timeout) + cfg.kill_grace + 5 for e in engines)
+    worst += (cfg.load_wait * len(engines)) if limit is not None else 0
     deadline = time.time() + worst + 60
     lock_dir = state / "locks"
     held: list[locks.Lock] = []
@@ -221,16 +235,28 @@ def run_brief(brief: str | Path, cfg: Config, job: str | None = None, force: boo
     try:
         ledger.write("start", **base, engines=[e.name for e in engines])
         for n, engine in enumerate(engines, 1):
+            ok_load, why = gates.wait_for_load(limit, cfg.load_wait, cfg.load_poll, say)
+            if not ok_load:
+                result.status, result.detail = HELD_LOAD, why
+                say(f"held: {why}")
+                break
             say(f"attempt {n}: {engine.name} ...")
             a = run_attempt(cfg, engine, text, run_dir, n, {"BRIEF_RUN_ID": run_id})
             result.attempts.append(a)
             ledger.write("attempt", **base, attempt=n, engine=a.engine, status=a.status, rc=a.rc, secs=a.secs,
                          report=a.report, log=a.log, detail=a.detail)
             say(f"attempt {n}: {engine.name} -> {a.status} in {a.secs}s" + (f" ({a.detail})" if a.detail else ""))
+            if a.status == QUOTA and cfg.lane_cooldown > 0:
+                until = gates.close_lane(state, engine.name, cfg.lane_cooldown, a.detail)
+                ledger.write("lane_closed", **base, engine=engine.name, until=until)
+                say(f"lane {engine.name} closed for {cfg.lane_cooldown:g}s")
             if a.status == OK:
                 break
-        last = result.attempts[-1]
-        result.status, result.detail = last.status, last.detail
+        if result.attempts and result.status != HELD_LOAD:
+            last = result.attempts[-1]
+            result.status, result.detail = last.status, last.detail
+        elif not result.attempts and result.status != HELD_LOAD:
+            result.status, result.detail = ERROR, "no attempt ran"
     except KeyboardInterrupt:
         result.status, result.detail = "interrupted", "brief-runner was interrupted"
         raise

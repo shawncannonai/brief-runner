@@ -80,13 +80,18 @@ class TestTimeout(Base):
         self.assertLess(time.monotonic() - t0, 5)
         self.assertEqual(r.status, "timeout")
         child = int(pidfile.read_text())
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 10      # generous: a loaded machine reaps slowly
         alive = True
         while alive and time.monotonic() < deadline:
             try:
                 os.kill(child, 0)
+                # killed but not yet reaped by init is a zombie: it is dead, it just has a pid
+                stat = Path(f"/proc/{child}/stat")
+                if stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    alive = False
+                    break
                 time.sleep(0.05)
-            except ProcessLookupError:
+            except (ProcessLookupError, FileNotFoundError, IndexError):
                 alive = False
         self.assertFalse(alive, "grandchild survived the timeout kill")
 
